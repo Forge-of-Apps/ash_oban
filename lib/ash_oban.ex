@@ -893,8 +893,13 @@ defmodule AshOban do
   - `:actor` - the actor to set on the job. Requires configuring an actor persister.
   - `:action_arguments` - additional arguments to merge into the action invocation's arguments map.
      affects the uniqueness checks for the job. This only affects scheduled actions.
+
+  All other options are passed through to `c:Oban.Worker.new/2`, such as `:schedule_in`
+  or `:priority`. For a trigger, they apply to its scheduler job.
   """
   def schedule(resource, trigger, opts \\ []) do
+    {opts, oban_job_opts} = Keyword.split(opts, [:actor, :action_arguments])
+
     case trigger do
       %AshOban.Trigger{} ->
         trigger
@@ -912,13 +917,13 @@ defmodule AshOban do
           action_arguments: opts[:action_arguments] || %{}
         }
         |> store_actor(opts[:actor], schedule.actor_persister)
-        |> worker.new()
+        |> worker.new(oban_job_opts)
         |> Oban.insert!()
 
       %AshOban.Trigger{scheduler: scheduler} = trigger ->
         %{}
         |> store_actor(opts[:actor], trigger.actor_persister)
-        |> scheduler.new()
+        |> scheduler.new(oban_job_opts)
         |> Oban.insert!()
 
       _ ->
