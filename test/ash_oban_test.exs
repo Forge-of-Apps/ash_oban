@@ -151,6 +151,18 @@ defmodule AshObanTest do
       assert scheduler.state == "scheduled"
     end
 
+    test "scheduling takes the same Ash options as run_trigger without passing them to Oban" do
+      AshOban.schedule(Triggered, :say_hello,
+        scope: %{actor: %AshOban.Test.ActorPersister.FakeActor{id: 5}, tenant: 1},
+        authorize?: false,
+        schedule_in: 5
+      )
+
+      assert [job] = all_enqueued(worker: Triggered.AshOban.ActionWorker.SayHello)
+      assert job.args["actor"] == %{"id" => 5}
+      assert job.state == "scheduled"
+    end
+
     test "sort is applied when scheduling" do
       triggered1 =
         Triggered
