@@ -890,11 +890,18 @@ defmodule AshOban do
 
   ## Options
 
+  - `:scope` - a scope to extract the actor from. See `Ash.Scope.to_opts/2`.
   - `:actor` - the actor to set on the job. Requires configuring an actor persister.
   - `:action_arguments` - additional arguments to merge into the action invocation's arguments map.
      affects the uniqueness checks for the job. This only affects scheduled actions.
+
+  `:tenant`, `:args`, `:authorize?`, `:context` and `:tracer` are ignored. All other options are
+  passed through to `c:Oban.Worker.new/2`, such as `:schedule_in` or `:priority`. For a trigger,
+  they apply to its scheduler job, not to the jobs it queues for each record.
   """
   def schedule(resource, trigger, opts \\ []) do
+    {opts, oban_job_opts} = split_oban_job_opts(opts)
+
     case trigger do
       %AshOban.Trigger{} ->
         trigger
@@ -912,13 +919,13 @@ defmodule AshOban do
           action_arguments: opts[:action_arguments] || %{}
         }
         |> store_actor(opts[:actor], schedule.actor_persister)
-        |> worker.new()
+        |> worker.new(oban_job_opts)
         |> Oban.insert!()
 
       %AshOban.Trigger{scheduler: scheduler} = trigger ->
         %{}
         |> store_actor(opts[:actor], trigger.actor_persister)
-        |> scheduler.new()
+        |> scheduler.new(oban_job_opts)
         |> Oban.insert!()
 
       _ ->
@@ -1045,25 +1052,7 @@ defmodule AshOban do
   All other options are passed through to `c:Oban.Worker.new/2`
   """
   def build_trigger(%resource{} = record, trigger, opts \\ []) do
-    {scope, opts} = Keyword.pop(opts, :scope)
-
-    opts =
-      if scope do
-        Ash.Scope.to_opts(scope, opts)
-      else
-        opts
-      end
-
-    {opts, oban_job_opts} =
-      Keyword.split(opts, [
-        :actor,
-        :tenant,
-        :args,
-        :action_arguments,
-        :authorize?,
-        :context,
-        :tracer
-      ])
+    {opts, oban_job_opts} = split_oban_job_opts(opts)
 
     trigger =
       case trigger do
@@ -1130,6 +1119,21 @@ defmodule AshOban do
     |> then(&Map.merge(remove_reserved_args(extra_args), &1))
     |> then(&Map.merge(remove_reserved_args(opts[:args] || %{}), &1))
     |> trigger.worker.new(oban_job_opts)
+  end
+
+  @ash_opt_keys [:actor, :tenant, :args, :action_arguments, :authorize?, :context, :tracer]
+
+  defp split_oban_job_opts(opts) do
+    {scope, opts} = Keyword.pop(opts, :scope)
+
+    opts =
+      if scope do
+        Ash.Scope.to_opts(scope, opts)
+      else
+        opts
+      end
+
+    Keyword.split(opts, @ash_opt_keys)
   end
 
   @reserved_arg_keys ["primary_key", "metadata", "action_arguments", "tenant", "actor"]

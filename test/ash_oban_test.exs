@@ -124,6 +124,45 @@ defmodule AshObanTest do
       assert job.args["extra_arg"] == 1
     end
 
+    test "job options are passed through when scheduling a scheduled action" do
+      AshOban.schedule(Triggered, :say_hello, schedule_in: 5)
+
+      assert [job] = all_enqueued(worker: Triggered.AshOban.ActionWorker.SayHello)
+      assert job.state == "scheduled"
+
+      assert_in_delta DateTime.diff(job.scheduled_at, DateTime.utc_now(), :millisecond),
+                      5_000,
+                      1_000
+    end
+
+    test "job options given when scheduling override the worker's own" do
+      assert Triggered.AshOban.ActionWorker.SayHello.__opts__()[:priority] == 3
+
+      AshOban.schedule(Triggered, :say_hello, priority: 0)
+
+      assert [job] = all_enqueued(worker: Triggered.AshOban.ActionWorker.SayHello)
+      assert job.priority == 0
+    end
+
+    test "job options are passed through to a trigger's scheduler job" do
+      AshOban.schedule(Triggered, :process, schedule_in: 5)
+
+      assert [scheduler] = all_enqueued(worker: Triggered.AshOban.Scheduler.Process)
+      assert scheduler.state == "scheduled"
+    end
+
+    test "scheduling takes the same Ash options as run_trigger without passing them to Oban" do
+      AshOban.schedule(Triggered, :say_hello,
+        scope: %{actor: %AshOban.Test.ActorPersister.FakeActor{id: 5}, tenant: 1},
+        authorize?: false,
+        schedule_in: 5
+      )
+
+      assert [job] = all_enqueued(worker: Triggered.AshOban.ActionWorker.SayHello)
+      assert job.args["actor"] == %{"id" => 5}
+      assert job.state == "scheduled"
+    end
+
     test "sort is applied when scheduling" do
       triggered1 =
         Triggered
