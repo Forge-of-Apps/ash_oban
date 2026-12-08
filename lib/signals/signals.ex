@@ -9,6 +9,11 @@ defmodule AshOban.Signals do
       default: :default,
       doc: "The queue to insert jobs into."
     ],
+    oban: [
+      type: :any,
+      default: Oban,
+      doc: "The name of the Oban instance to insert jobs into."
+    ],
     priority: [
       type: {:in, 0..9},
       default: 0,
@@ -113,9 +118,10 @@ defmodule AshOban.Signals do
   retried. With `chunks`, jobs are run together, and the listener runs once for each chunk, with
   every signal in it.
 
-  Jobs are inserted with Oban's repo. When the emitting action uses the same repo and the
-  signal is emitted `:after_action`, the jobs are inserted in the action's transaction, so they
-  are only committed with the action's changes, and the listener runs after they are committed.
+  Jobs are inserted with the repo of the `oban` instance. When the emitting action uses the same
+  repo and the signal is emitted `:after_action`, the jobs are inserted in the action's
+  transaction, so they are only committed with the action's changes, and the listener runs after
+  they are committed.
 
   See the [Signals guide](signals.html) for more.
 
@@ -155,7 +161,7 @@ defmodule AshOban.Signals do
     with {:ok, stored} <- Ash.Signals.dump(context.signal_module, context.signal.name, signals) do
       listeners
       |> Enum.flat_map(fn listener -> Enum.map(stored, &job(listener, &1, opts, context)) end)
-      |> insert()
+      |> insert(opts[:oban])
     end
   end
 
@@ -211,6 +217,7 @@ defmodule AshOban.Signals do
 
   @doc false
   # The chunk worker that the `AshOban` extension defines for a listener with `chunks`.
+  # sobelow_skip ["DOS.ModuleConcat"]
   def chunk_worker(resource, listener_name) do
     Module.concat([resource, AshOban.SignalWorker, Macro.camelize(to_string(listener_name))])
   end
@@ -278,13 +285,17 @@ defmodule AshOban.Signals do
   end
 
   # Only Oban Pro's engine enforces uniqueness in `insert_all`.
-  defp insert(jobs) do
-    if Oban.config().engine in [Oban.Pro.Engines.Smart, Oban.Pro.Engine] do
-      Oban.insert_all(jobs)
+  defp insert(jobs, oban) do
+    conf = Oban.config(oban)
+    # A retry inside an open transaction can't succeed and masks the original error.
+    opts = if Oban.Repo.in_transaction?(conf), do: [retry: false], else: []
+
+    if conf.engine in [Oban.Pro.Engines.Smart, Oban.Pro.Engine] do
+      Oban.insert_all(oban, jobs, opts)
       :ok
     else
       Enum.reduce_while(jobs, :ok, fn job, :ok ->
-        case Oban.insert(job) do
+        case Oban.insert(oban, job, opts) do
           {:ok, _job} -> {:cont, :ok}
           {:error, error} -> {:halt, {:error, error}}
         end

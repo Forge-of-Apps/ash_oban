@@ -32,7 +32,7 @@ defmodule AshOban do
             scheduler_cron: String.t(),
             scheduler_queue: atom,
             lock_for_update?: boolean(),
-            action_input: map(),
+            action_input: map() | nil,
             max_attempts: pos_integer(),
             worker_module_name: module() | nil,
             scheduler_module_name: module() | nil,
@@ -259,7 +259,7 @@ defmodule AshOban do
         type: :boolean,
         default: true,
         doc:
-          "If `true`, a transaction will be started before looking up the record, and it will be locked for update. Typically you should leave this on unless you have before/after/around transaction hooks."
+          "If `true`, the record is read again by its primary key and locked for update at the start of the action's transaction, and stays locked until the transaction ends. The action's changes run when its changeset is built, before the transaction starts, so changes that compute values from the record should do so atomically (e.g. with `atomic_update/2`) or in a `before_action` hook. This has no effect on chunk workers, or on actions that may run atomically (`require_atomic? true` or `atomic_upgrade? true`), which check the trigger's `where` and update the record in a single statement (if the data layer supports it). For other actions, the worker's read of the record before the action runs is the only check of the `where`, so the record may change between that read and the action, and the action's own hooks (e.g. `before_transaction`) may take it out of the `where` without the job being cancelled."
       ],
       worker_module_name: [
         type: :module,
@@ -509,7 +509,7 @@ defmodule AshOban do
             name: atom,
             action: atom,
             cron: String.t(),
-            action_input: map(),
+            action_input: map() | nil,
             list_tenants: term(),
             worker: module(),
             worker_module_name: module() | nil,
@@ -955,20 +955,40 @@ defmodule AshOban do
     end
   end
 
+  @doc """
+  Looks up the actor stored in a job's arguments with an `AshOban.ActorPersister`.
+
+  Falls back to the configured `config :ash_oban, :actor_persister` when `actor_persister` is
+  `nil`, and to `default_actor` when there is no persister or it resolves the actor to `nil`.
+
+  `context` is passed to the persister's `c:AshOban.ActorPersister.lookup/2` when it exports
+  one. Pass the `:tenant` the job runs in and the `:job` itself; missing keys are `nil`.
+  """
   @spec lookup_actor(
           actor_json :: any,
           actor_persister :: module() | :none | nil,
-          default_actor :: any
+          default_actor :: any,
+          context :: map()
         ) :: {:ok, any} | {:error, Ash.Error.t()}
-  def lookup_actor(actor_json, actor_persister \\ nil, default_actor \\ nil) do
+  def lookup_actor(actor_json, actor_persister \\ nil, default_actor \\ nil, context \\ %{}) do
     persister = actor_persister || Application.get_env(:ash_oban, :actor_persister)
 
     with persister when persister not in [nil, :none] <- persister,
-         {:ok, actor} when not is_nil(actor) <- persister.lookup(actor_json) do
+         {:ok, actor} when not is_nil(actor) <- persister_lookup(persister, actor_json, context) do
       {:ok, actor}
     else
       {:error, _} = error -> error
       _ -> {:ok, default_actor}
+    end
+  end
+
+  defp persister_lookup(persister, actor_json, context) do
+    # `function_exported?/3` is false for a module that isn't loaded yet, which would skip
+    # `lookup/2` on the first job in interactive mode.
+    if Code.ensure_loaded?(persister) and function_exported?(persister, :lookup, 2) do
+      persister.lookup(actor_json, Map.merge(%{tenant: nil, job: nil}, context))
+    else
+      persister.lookup(actor_json)
     end
   end
 
@@ -1373,11 +1393,15 @@ defmodule AshOban do
   end
 
   defp require_signal_queues!(resources, base, dynamic_queues) do
+    oban = Keyword.get(base, :name, Oban)
+
     listeners =
       for resource <- resources,
           %{delivery: {AshOban.Signals, opts}} = listener <-
             Ash.Resource.Info.signal_listeners(resource),
-          do: {resource, listener, AshOban.Signals.options!(opts)[:queue]}
+          opts = AshOban.Signals.options!(opts),
+          opts[:oban] == oban,
+          do: {resource, listener, opts[:queue]}
 
     if listeners != [] do
       queues = target_queues(base, dynamic_queues)
