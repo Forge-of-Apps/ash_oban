@@ -895,9 +895,9 @@ defmodule AshOban do
   - `:action_arguments` - additional arguments to merge into the action invocation's arguments map.
      affects the uniqueness checks for the job. This only affects scheduled actions.
 
-  The other options `build_trigger/3` takes (`:tenant`, `:args`, `:authorize?`, `:context` and
-  `:tracer`) are ignored. All other options are passed through to `c:Oban.Worker.new/2`, such as
-  `:schedule_in` or `:priority`. For a trigger, they apply to its scheduler job.
+  `:tenant`, `:args`, `:authorize?`, `:context` and `:tracer` are ignored. All other options are
+  passed through to `c:Oban.Worker.new/2`, such as `:schedule_in` or `:priority`. For a trigger,
+  they apply to its scheduler job, not to the jobs it queues for each record.
   """
   def schedule(resource, trigger, opts \\ []) do
     {opts, oban_job_opts} = split_oban_job_opts(opts)
